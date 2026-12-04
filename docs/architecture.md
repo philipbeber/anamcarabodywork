@@ -74,6 +74,57 @@ Details (verified domain vs single address, sandbox vs production SES, spam prot
 3. **AWS credentials** — Configure the AWS CLI or environment so `sst deploy` can run in your account/region.
 4. **Development** — Run `npm run dev` (wraps `sst dev`) so linked resources resolve locally; plain `next dev` will not load SST links.
 
+## Inbound mail forwarding
+
+Mail to the domain was previously handled by Google Workspace, whose only job was forwarding. It is now handled by SES in production only. See `mailForwarding()` in `sst.config.ts`.
+
+- **Flow:**
+  1. MX → SES receiving in **us-west-2**.
+  2. The receipt rule (with virus scan) for `MAIL_RECIPIENTS` stores the message in the `InboundMail` S3 bucket under `raw/<messageId>`. Objects expire after 30 days.
+  3. The `MailForwarder` Lambda ([src/mail/forward.ts](../src/mail/forward.ts)) rewrites the headers and re-sends the message to the `ForwardTo` secret.
+- **Header rewrite:** handled by [src/mail/rewrite.ts](../src/mail/rewrite.ts).
+  - `From` becomes `"<sender> via anamcarabodywork.com" <forward@anamcarabodywork.com>`, because SES only sends from verified identities.
+  - The original sender moves to `Reply-To`, unless the message already has one.
+  - An `X-Forwarded-By` header marks the message, and the forwarder drops messages that already carry it, which prevents mail loops.
+  - Body bytes are not changed.
+- **Why us-west-2:** SES allows one *active* receipt rule set per account and region. The us-east-1 set belongs to another app. Do not create or activate a rule set there.
+- **Sandbox:** us-west-2 SES is in the sandbox, so the `ForwardTo` address is a verified identity too.
+- **Addresses:** any domain address not listed in `MAIL_RECIPIENTS` bounces.
+- **Failures:**
+  - Lambda retries an async invocation twice. After that, the event goes to the `MailForwarderDlq` SQS queue in us-west-2.
+  - To replay a stored message, invoke the function with `{"Records":[{"ses":{"mail":{"messageId":"<id>"}}}]}`.
+  - Messages over 40 MB are not forwarded. A notice with the S3 key is sent instead.
+
+### Deploying
+
+1. Set the forwarding address:
+
+   ```bash
+   npx sst secret set ForwardTo "<gmail address>" --stage production
+   ```
+
+2. Phase 1: `npx sst deploy --stage production`. This creates the identities, bucket, function and rules, but not the MX record.
+   - Click the AWS verification email.
+   - Wait until this command shows `SUCCESS` for both identities:
+
+     ```bash
+     aws sesv2 list-email-identities --region us-west-2
+     ```
+
+3. Phase 2: `MAIL_CUTOVER=1 npx sst deploy --stage production`. This writes the MX record. The record is retained on delete, so later deploys without the flag leave DNS unchanged and only stop managing it. Roll back by hand, using the steps below.
+
+### Rollback
+
+Re-create Google's MX records by hand in Route53 with TTL 300:
+
+- `1 aspmx.l.google.com`
+- `5 alt1.aspmx.l.google.com`
+- `5 alt2.aspmx.l.google.com`
+- `10 alt3.aspmx.l.google.com`
+- `10 alt4.aspmx.l.google.com`
+
+This only works while Workspace is still active.
+
 ## Future extensions (out of scope until needed)
 
 - Additional pages, CMS, or booking calendar integrations.

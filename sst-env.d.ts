@@ -10,6 +10,18 @@ declare module "sst" {
       "type": "sst.sst.Secret"
       "value": string
     }
+    "ForwardTo": {
+      "type": "sst.sst.Secret"
+      "value": string
+    }
+    "InboundMail": {
+      "name": string
+      "type": "sst.aws.Bucket"
+    }
+    "MailForwarder": {
+      "name": string
+      "type": "sst.aws.Function"
+    }
     "MyWeb": {
       "type": "sst.aws.Nextjs"
       "url": string
